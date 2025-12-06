@@ -19,3 +19,16 @@ buildscript {
 }
 
 apply plugin: "com.facebook.react.rootproject"
+
+// 🔧 Generic fix for RN libs (safe-area-context, screens, gesture-handler, etc.)
+// that have both generateCodegenArtifactsFromSchema and releaseSourcesJar
+gradle.projectsEvaluated {
+    subprojects { subproject ->
+        def generateTask = subproject.tasks.findByName("generateCodegenArtifactsFromSchema")
+        def sourcesJarTask = subproject.tasks.findByName("releaseSourcesJar")
+
+        if (generateTask != null && sourcesJarTask != null) {
+            sourcesJarTask.dependsOn(generateTask)
+        }
+    }
+}
