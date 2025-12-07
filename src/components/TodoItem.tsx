@@ -1,275 +1,378 @@
-// TodoItem.tsx — Perfect center alignment fix
-import React, { memo, useEffect } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Platform } from 'react-native';
+import React, { memo, useEffect, useRef } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  TouchableOpacity,
+  Dimensions,
+} from 'react-native';
 import Animated, {
   useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+  withTiming,
   interpolate,
   Extrapolate,
-  useSharedValue,
-  withTiming,
-  withDelay,
+  runOnJS,
+  withSequence,
+  cancelAnimation,
   Layout,
   FadeInUp,
   FadeOutDown,
+  SharedValue,
 } from 'react-native-reanimated';
+import Icon from 'react-native-vector-icons/Ionicons';
+import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { TodoItemModel } from '../types/todo';
-import { formatDateTime } from '../utils/date';
+import { formatReadableDateTime, useTimeAgo } from '../utils/date';
 
+const { width: SCREEN_WIDTH } = Dimensions.get('window');
+const ITEM_HEIGHT = 125;
+const SWIPE_THRESHOLD = SCREEN_WIDTH * 0.35;
+const OVERLAP_OFFSET = -16;
 interface Props {
   item: TodoItemModel;
-  index: number;
-  scrollY: Animated.SharedValue<number>;
-  ITEM_HEIGHT: number;
-  screenHeight: number;
   onToggle: () => void;
   onDelete: () => void;
   onEditPress: () => void;
+  index: number;
+  scrollY: SharedValue<number>;
+  isDeleting?: boolean;
 }
-
-const FONT_FAMILIES = {
-  title: 'Raleway-Regular',
-  titleBold: 'Raleway-Bold',
-  meta: 'Raleway-Light',
-  checkboxTick: 'Raleway-Bold',
-};
 
 const TodoItem: React.FC<Props> = ({
   item,
-  index,
-  scrollY,
-  ITEM_HEIGHT,
-  screenHeight,
   onToggle,
   onDelete,
   onEditPress,
+  index,
+  scrollY,
+  isDeleting = false,
 }) => {
-  const mounted = useSharedValue(0);
+  const translateX = useSharedValue(0);
+  const deleteScale = useSharedValue(1);
+  const deleteOpacity = useSharedValue(1);
+  const rotation = useSharedValue(0);
+  const checkboxScale = useSharedValue(1);
+
+  const deleteTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
-    mounted.value = withDelay(
-      (index % 12) * 28,
-      withTiming(1, { duration: 260 }),
+    checkboxScale.value = withSequence(
+      withSpring(1.2, { damping: 12, stiffness: 180 }),
+      withSpring(1, { damping: 14, stiffness: 140 }),
     );
-  }, [index, mounted]);
+  }, [item.completed]);
 
-  const animatedStyle = useAnimatedStyle(() => {
-    // FIXED: Real center of the item in scroll space
-    const itemCenterY = index * ITEM_HEIGHT + ITEM_HEIGHT / 0.5;
+  useEffect(() => {
+    if (isDeleting) {
+      translateX.value = withTiming(-SCREEN_WIDTH * 1.2, { duration: 400 });
+      deleteScale.value = withTiming(0.6, { duration: 400 });
+      deleteOpacity.value = withTiming(0, { duration: 400 });
+      rotation.value = withTiming(-15, { duration: 400 });
+    }
+  }, [isDeleting]);
 
-    // FIXED: Use exact screen center (removed the -ITEM_HEIGHT offset)
-    const virtualCenterY = scrollY.value + screenHeight / 4;
+  useEffect(() => {
+    return () => {
+      if (deleteTimeoutRef.current) {
+        clearTimeout(deleteTimeoutRef.current);
+      }
+      cancelAnimation(translateX);
+      cancelAnimation(rotation);
+    };
+  }, []);
 
-    // Distance from item center to screen center
-    const distance = itemCenterY - virtualCenterY;
-    
-    // Normalized distance in "card units"
-    const d = distance / ITEM_HEIGHT;
+  const panGesture = Gesture.Pan()
+    .activeOffsetX([-10, 10])
+    .failOffsetY([-15, 15])
+    .onUpdate(event => {
+      translateX.value = event.translationX;
 
-    // FIXED: Unified interpolation ranges for consistent behavior
-    // Smooth vertical translation - minimal movement near center
-    const translateY = interpolate(
-      d,
-      [-4, -2, -0.5, 0, 0.5, 2, 4],
-      [-16, -8, -2, 0, 2, 8, 16],
-      Extrapolate.CLAMP,
-    );
+      if (event.translationX > SWIPE_THRESHOLD) {
+        rotation.value = 3;
+      } else if (event.translationX < -SWIPE_THRESHOLD) {
+        rotation.value = -3;
+      } else {
+        rotation.value = 0;
+      }
+    })
+    .onEnd(() => {
+      const shouldDelete = translateX.value > SWIPE_THRESHOLD;
+      const shouldEdit = translateX.value < -SWIPE_THRESHOLD;
 
-    // FIXED: Scale with matching distance ranges
-    const scale = interpolate(
-      Math.abs(d),
-      [0, 0.5, 1.5, 3.0],
-      [1.06, 1.03, 0.98, 0.94],
-      Extrapolate.CLAMP,
-    );
+      if (shouldDelete) {
+        translateX.value = withTiming(SCREEN_WIDTH * 1.2, { duration: 300 });
+        deleteOpacity.value = withTiming(0, { duration: 300 });
+        rotation.value = withTiming(12, { duration: 300 });
+        deleteScale.value = withTiming(0.7, { duration: 300 });
 
-    // Mount animation: slide in from below
-    const mountOffset = interpolate(
-      mounted.value,
+        deleteTimeoutRef.current = setTimeout(() => {
+          runOnJS(onDelete)();
+        }, 300);
+      } else if (shouldEdit) {
+        runOnJS(onEditPress)();
+        translateX.value = withSpring(0, { damping: 22, stiffness: 170 });
+        rotation.value = withSpring(0, { damping: 22, stiffness: 170 });
+      } else {
+        translateX.value = withSpring(0, { damping: 22, stiffness: 170 });
+        rotation.value = withSpring(0, { damping: 22, stiffness: 170 });
+      }
+    });
+
+  const animatedCardStyle = useAnimatedStyle(() => ({
+    opacity: deleteOpacity.value,
+    transform: [
+      { translateX: translateX.value },
+      { scale: deleteScale.value },
+      { rotateZ: `${rotation.value}deg` },
+    ],
+  }));
+
+  const deleteIndicatorStyle = useAnimatedStyle(() => {
+    const isVisible = translateX.value > 20;
+    const progress = interpolate(
+      translateX.value,
+      [20, SWIPE_THRESHOLD],
       [0, 1],
-      [12, 0],
       Extrapolate.CLAMP,
     );
-
-    // Opacity based on distance
-    const opacityBase = interpolate(
-      Math.abs(d),
-      [0, 1.8, 4],
-      [1, 0.92, 0.82],
-      Extrapolate.CLAMP,
-    );
-
-    const opacity = opacityBase * mounted.value;
-
-    // Stack depth
-    const zIndex = 2000 - Math.round(Math.abs(distance) * 10);
-    const elevation =
-      Platform.OS === 'android'
-        ? Math.max(0, Math.round((2000 - Math.abs(distance)) / 120))
-        : undefined;
 
     return {
-      transform: [
-        { translateY: translateY + mountOffset },
-        { scale },
-      ],
-      opacity,
-      zIndex,
-      elevation,
+      opacity: isVisible ? progress : 0,
+      transform: [{ scale: isVisible ? 1 : 0.9 }],
     };
-  }, [index, ITEM_HEIGHT, screenHeight, scrollY]);
+  });
+
+  const editIndicatorStyle = useAnimatedStyle(() => {
+    const isVisible = translateX.value < -20;
+    const progress = interpolate(
+      translateX.value,
+      [-SWIPE_THRESHOLD, -20],
+      [1, 0],
+      Extrapolate.CLAMP,
+    );
+
+    return {
+      opacity: isVisible ? progress : 0,
+      transform: [{ scale: isVisible ? 1 : 0.9 }],
+    };
+  });
+
+  const checkboxAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: checkboxScale.value }],
+  }));
+
+  const updatedAgo = useTimeAgo(item.updatedAt);
+  const createdLabel = formatReadableDateTime(item.createdAt);
+  const shouldShowUpdated = item.updatedAt !== item.createdAt;
 
   return (
     <Animated.View
       layout={Layout.springify()}
       entering={FadeInUp.duration(240)}
       exiting={FadeOutDown.duration(180)}
-      style={[styles.container, animatedStyle]}
     >
-      {/* Checkbox */}
-      <TouchableOpacity onPress={onToggle} style={styles.checkboxContainer}>
-        <View style={[styles.checkbox, item.completed && styles.checkboxDone]}>
-          {item.completed && (
-            <View style={styles.checkboxInner}>
-              <Text style={styles.checkboxTick}>✓</Text>
+      <GestureDetector gesture={panGesture}>
+        <View style={styles.rowContainer}>
+          {/* Underlay */}
+          <View style={styles.underlayContainer}>
+            <Animated.View style={[styles.leftAction, deleteIndicatorStyle]}>
+              <View style={styles.actionContent}>
+                <Icon name="trash-outline" size={38} color="#FFFFFF" />
+              </View>
+            </Animated.View>
+
+            <Animated.View style={[styles.rightAction, editIndicatorStyle]}>
+              <View style={styles.actionContent}>
+                <Icon name="create-outline" size={38} color="white" />
+              </View>
+            </Animated.View>
+          </View>
+
+          {/* Foreground card */}
+          <Animated.View style={[styles.container, animatedCardStyle]}>
+            <View style={styles.card}>
+              <TouchableOpacity
+                onPress={onToggle}
+                style={styles.checkboxContainer}
+                activeOpacity={0.7}
+              >
+                <Animated.View
+                  style={[
+                    styles.checkbox,
+                    item.completed && styles.checkboxDone,
+                    checkboxAnimStyle,
+                  ]}
+                >
+                  {item.completed && (
+                    <View style={styles.checkboxInner}>
+                      <Text style={styles.checkboxTick}>✓</Text>
+                    </View>
+                  )}
+                </Animated.View>
+              </TouchableOpacity>
+
+              <View style={styles.content}>
+                <Text
+                  style={[styles.title, item.completed && styles.titleDone]}
+                  numberOfLines={2}
+                >
+                  {item.title}
+                </Text>
+
+                <View style={styles.metaContainer}>
+                  <View style={styles.metaRow}>
+                    <View style={styles.metaDot} />
+                    <Text style={styles.metaLabel}>Created</Text>
+                    <Text style={styles.metaValue}>{createdLabel}</Text>
+                  </View>
+
+                  {shouldShowUpdated && (
+                    <View style={styles.metaRow}>
+                      <View style={styles.metaDot} />
+                      <Text style={styles.metaLabel}>Updated</Text>
+                      <Text style={styles.metaValue}>{updatedAgo}</Text>
+                    </View>
+                  )}
+                </View>
+              </View>
             </View>
-          )}
+          </Animated.View>
         </View>
-      </TouchableOpacity>
-
-      {/* Content */}
-      <View style={styles.content}>
-        <Text
-          style={[styles.title, item.completed && styles.titleDone]}
-          numberOfLines={2}
-        >
-          {item.title}
-        </Text>
-        <View style={styles.metaContainer}>
-          <Text style={styles.meta}>
-            Created: {formatDateTime(item.createdAt)}
-          </Text>
-          <Text style={styles.meta}>
-            Updated: {formatDateTime(item.updatedAt)}
-          </Text>
-        </View>
-      </View>
-
-      {/* Actions */}
-      <View style={styles.actions}>
-        <TouchableOpacity
-          onPress={onEditPress}
-          style={styles.actionBtn}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-        >
-          <Text style={styles.editText}>✎</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          onPress={onDelete}
-          style={styles.actionBtn}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-        >
-          <Text style={styles.deleteText}>✕</Text>
-        </TouchableOpacity>
-      </View>
+      </GestureDetector>
     </Animated.View>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
+  rowContainer: {
+    marginBottom: OVERLAP_OFFSET,
+    paddingHorizontal: 16,
+    height: ITEM_HEIGHT,
+    justifyContent: 'center',
+  },
+  underlayContainer: {
+    ...StyleSheet.absoluteFillObject,
     flexDirection: 'row',
-    padding: 14,
-    marginVertical: -6,
-    marginHorizontal: 12,
-    borderRadius: 12,
-    backgroundColor: '#0A0A0A',
-    borderWidth: 0.5,
-    borderColor: '#2A2A2A',
-    shadowColor: '#000',
-    shadowOpacity: 0.4,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
+    justifyContent: 'space-between',
     alignItems: 'center',
-    elevation: 3,
+    paddingHorizontal: 24,
+  },
+  leftAction: {
+    justifyContent: 'center',
+    alignItems: 'flex-start',
+  },
+  rightAction: {
+    justifyContent: 'center',
+    alignItems: 'flex-end',
+  },
+  actionContent: {
+    alignItems: 'center',
+    gap: 4,
+  },
+  container: {
+    flex: 1,
+  },
+  card: {
+    flexDirection: 'row',
+    padding: 18,
+    borderRadius: 20,
+    backgroundColor: '#0A0A0A',
+    borderWidth: 1,
+    borderColor: '#1F1F1F',
+    minHeight: ITEM_HEIGHT,
+    alignItems: 'center',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 8 },
+    shadowRadius: 20,
+    shadowOpacity: 0.6,
+    elevation: 8,
   },
   checkboxContainer: {
-    paddingRight: 12,
+    paddingRight: 16,
     justifyContent: 'center',
   },
   checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: '#FFF',
-    backgroundColor: 'transparent',
+    width: 28,
+    height: 28,
+    borderRadius: 8,
+    borderWidth: 2,
+    borderColor: '#3A3A3A',
     alignItems: 'center',
     justifyContent: 'center',
+    backgroundColor: 'transparent',
   },
   checkboxDone: {
-    backgroundColor: '#FFF',
-    borderColor: '#FFF',
+    backgroundColor: '#FFFFFF',
+    borderColor: '#FFFFFF',
   },
   checkboxInner: {
-    width: 22,
-    height: 22,
+    width: '100%',
+    height: '100%',
     alignItems: 'center',
     justifyContent: 'center',
   },
   checkboxTick: {
-    color: '#000',
-    fontSize: 14,
-    fontFamily: FONT_FAMILIES.checkboxTick,
-    fontWeight: '700',
+    color: '#000000',
+    fontWeight: '900',
+    fontSize: 18,
+    marginTop: -2,
   },
   content: {
     flex: 1,
-    paddingRight: 12,
+    gap: 8,
   },
   title: {
-    color: '#FFF',
-    fontSize: 15,
-    fontFamily: FONT_FAMILIES.title,
-    lineHeight: 20,
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontFamily: 'Raleway-Bold',
+    lineHeight: 22,
     letterSpacing: 0.2,
   },
   titleDone: {
+    color: '#4A4A4A',
     textDecorationLine: 'line-through',
-    fontFamily: 'Raleway-Italic',
-    color: '#888',
-    fontSize: 15,
+    textDecorationColor: '#4A4A4A',
   },
   metaContainer: {
-    marginTop: 6,
+    gap: 4,
   },
-  meta: {
-    color: '#666',
-    fontSize: 10.5,
-    fontFamily: FONT_FAMILIES.meta,
-    letterSpacing: 0.3,
-  },
-  actions: {
-    flexDirection: 'column',
-    justifyContent: 'center',
+  metaRow: {
+    flexDirection: 'row',
     alignItems: 'center',
-    paddingLeft: 4,
+    gap: 6,
   },
-  actionBtn: {
-    paddingVertical: 6,
-    paddingHorizontal: 8,
-    borderRadius: 6,
-    marginBottom: 4,
+  metaDot: {
+    width: 3,
+    height: 3,
+    borderRadius: 1.5,
+    backgroundColor: '#3A3A3A',
   },
-  editText: {
-    color: '#AAA',
-    fontSize: 15,
-    fontFamily: FONT_FAMILIES.title,
+  metaLabel: {
+    color: '#5A5A5A',
+    fontSize: 10,
+    fontFamily: 'Raleway-SemiBold',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    minWidth: 52,
   },
-  deleteText: {
-    color: '#888',
-    fontSize: 16,
-    fontFamily: FONT_FAMILIES.title,
+  metaValue: {
+    color: '#7A7A7A',
+    fontSize: 10,
+    fontFamily: 'Raleway-Regular',
+    letterSpacing: 0.3,
   },
 });
 
-export default memo(TodoItem);
+const arePropsEqual = (prevProps: Props, nextProps: Props) => {
+  return (
+    prevProps.item.id === nextProps.item.id &&
+    prevProps.item.completed === nextProps.item.completed &&
+    prevProps.item.title === nextProps.item.title &&
+    prevProps.item.updatedAt === nextProps.item.updatedAt &&
+    prevProps.isDeleting === nextProps.isDeleting
+  );
+};
+
+export default memo(TodoItem, arePropsEqual);
